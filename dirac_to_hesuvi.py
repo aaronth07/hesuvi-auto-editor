@@ -46,6 +46,22 @@ def stimulus(path,override=None):
     events.sort(key=lambda e:e['sample']); require(np.min(np.diff([e['sample'] for e in events]))>sr*.5,'Events too close')
     info.update(channel_mask=mask,channel_map=labels);return sr,events,info
 
+def describe_region(x, amplitude, noise, cfg, lo, hi, left, right):
+    pair=amplitude[left:right];require(len(pair)>0,'Empty event search window')
+    p=float(pair.max());pk=int(np.argmax(pair)+left)
+    def onset(db):
+        threshold=max(cfg['onset_floor'],noise*cfg['noise_multiplier'],p*10**(db/20))
+        hit=np.flatnonzero(pair>threshold)
+        require(len(hit)>0,'Onset below noise');return int(hit[0]+left)
+    substantial_threshold=max(noise*cfg['noise_multiplier'],p*10**(cfg.get('early_feature_db',-20)/20))
+    substantial=np.flatnonzero(amplitude[left:pk+1]>substantial_threshold)
+    first=int(substantial[0]+left) if len(substantial) else pk
+    return {'region_start':lo,'region_end_exclusive':hi,'onset':onset(cfg['onset_db']),
+            'peak':pk,'peak_abs':p,'onset_thresholds':{str(db):onset(db) for db in [-60,-80,-100,-120]},
+            'ear_peak_samples':[int(v) for v in np.argmax(abs(x[left:right]),axis=0)+left],
+            'noise_floor':noise,'first_substantial_feature':first,
+            'substantial_feature_lead_samples':pk-first,'search_start':left,'search_end':right}
+
 def detect(x,sr,cfg):
     """Group significant activity with quiet gaps; fail closed if event count differs."""
     a=np.max(abs(x),axis=1); peak=float(a.max());require(peak>0,'Silent capture')
@@ -58,22 +74,71 @@ def detect(x,sr,cfg):
     for j,(lo,hi) in enumerate(regions):
         left=0 if j==0 else (regions[j-1][1]+lo)//2
         right=len(x) if j+1==len(regions) else (hi+regions[j+1][0])//2
-        pair=a[left:right];p=float(pair.max());pk=int(np.argmax(pair)+left)
-        def onset(db):
-            thr=max(cfg['onset_floor'],noise*cfg['noise_multiplier'],p*10**(db/20));hit=np.flatnonzero(pair>thr)
-            require(len(hit)>0,'Onset below noise');return int(hit[0]+left)
-        ons={str(db):onset(db) for db in [-60,-80,-100,-120]}
-        ears=np.argmax(abs(x[left:right]),axis=0)+left
-        substantial_threshold=max(noise*cfg['noise_multiplier'],p*10**(cfg.get('early_feature_db',-20)/20))
-        substantial=np.flatnonzero(a[left:pk+1]>substantial_threshold)
-        first_substantial=int(substantial[0]+left) if len(substantial) else pk
-        details.append({'region_start':lo,'region_end_exclusive':hi,'onset':onset(cfg['onset_db']),'peak':pk,'peak_abs':p,'onset_thresholds':ons,'ear_peak_samples':[int(v) for v in ears],'noise_floor':noise,'first_substantial_feature':first_substantial,'substantial_feature_lead_samples':pk-first_substantial,'search_start':left,'search_end':right})
+        details.append(describe_region(x,a,noise,cfg,lo,hi,left,right))
     return details,{'activity_threshold':threshold,'median_abs_pair_noise':noise,'event_count':len(details)}
-def match(events,det,sr,cfg):
-    require(len(events)==len(det),f"Expected {len(events)} events including LFE, detected {len(det)}. Supply a cleaner capture or inspect detection parameters; no invented mapping.")
-    source=np.array([e['sample'] for e in events]);onsets=np.array([d['onset'] for d in det]);off=onsets-source
-    require(np.ptp(off)<=cfg['max_schedule_residual_samples'],f'Event schedule mismatch (offset range {np.ptp(off)} samples); inspect event assignment and recording timing')
-    return [dict(e,**d,source_to_onset_samples=int(d['onset']-e['sample']),source_to_peak_samples=int(d['peak']-e['sample'])) for e,d in zip(events,det)]
+def match(events,det,sr,cfg,samples=None):
+    """Match the full schedule first, then optionally the seven original directions.
+
+    A missing LFE row retains its source metadata and has detected=False, with no
+    measured timing fields. Only a leading prefix of candidate regions may be skipped.
+    """
+    schedules=[events]
+    if cfg.get('allow_missing_lfe',False):
+        schedules.append([event for event in events if event['label']!='LFE'])
+    failure=f'Expected {len(events)} events including LFE, detected {len(det)}. Inspect detection parameters and the recorded schedule.'
+    for schedule in schedules:
+        if len(det)<len(schedule) or (len(det)!=len(schedule) and not cfg.get('ignore_leading_audio',False)):
+            continue
+        candidates=[dict(row) for row in det[len(det)-len(schedule):]]
+        if len(schedule)!=len(events) and samples is not None:
+            # Reserve the absent LFE's search region so weak subwoofer audio does
+            # not become a neighboring direction's onset or omitted response tail.
+            offset=int(np.median([row['onset']-event['sample'] for event,row in zip(schedule,candidates)]))
+            lfe=next(event for event in events if event['label']=='LFE')
+            boundary=lfe['sample']+offset
+            amplitude=np.max(abs(samples),axis=1)
+            for event,row in zip(schedule,candidates):
+                left=row['search_start'];right=row['search_end']
+                if event['sample']<lfe['sample']:
+                    right=min(right,(row['region_end_exclusive']+boundary)//2)
+                else:
+                    left=max(left,(boundary+row['region_start'])//2)
+                if left<=row['region_start'] and row['region_end_exclusive']<=right:
+                    row.update(describe_region(samples,amplitude,row['noise_floor'],cfg,
+                                               row['region_start'],row['region_end_exclusive'],left,right))
+        offsets=np.array([row['onset']-event['sample'] for event,row in zip(schedule,candidates)])
+        if np.ptp(offsets)>cfg['max_schedule_residual_samples']:
+            failure=f'Event schedule mismatch (offset range {np.ptp(offsets)} samples); inspect event assignment and recording timing'
+            continue
+        if len(schedule)!=len(events) and samples is not None:
+            expected_lfe=next(event['sample'] for event in events if event['label']=='LFE')+int(np.median(offsets))
+            if not 0<=expected_lfe<len(samples):
+                failure='Capture does not cover the scheduled LFE response; a truncated recording cannot use the missing-LFE override'
+                continue
+        measured={event['label']:dict(event,**row,source_to_onset_samples=int(row['onset']-event['sample']),
+                    source_to_peak_samples=int(row['peak']-event['sample'])) for event,row in zip(schedule,candidates)}
+        return [measured.get(event['label'],dict(event,detected=False)) for event in events]
+    raise DiagnosticError(failure)
+
+def match_capture(samples,sr,events,cfg,detection=None):
+    candidates,diagnostics=detect(samples,sr,cfg) if detection is None else detection
+    rows=match(events,candidates,sr,cfg,samples)
+    measured=[row for row in rows if row.get('detected',True)]
+    diagnostics.update(lfe_status='detected' if any(row['label']=='LFE' for row in measured) else 'missing',
+                       ignored_leading_events=len(candidates)-len(measured))
+    return rows,diagnostics,candidates
+
+def check_prefix(samples,row,end,allow_omission,report,message,first_direction=False):
+    start=row['search_start'];end=max(start,end)
+    omitted=samples[start:end]
+    if np.any(omitted):
+        if first_direction and not allow_omission:
+            message+='; review leading audio and use --ignore-leading-audio to discard it before the first directional extraction or prefix'
+        require(allow_omission,message)
+        report['leading_audio_override']=True
+        report.setdefault('ignored_leading_audio',[]).append({
+            'start_inclusive':start,'end_exclusive':end,
+            'peak_abs':float(np.max(abs(omitted)))})
 
 def common_peak_shift(events, reference_rows, capture_rows):
     """Choose one crop offset; preserve renderer-specific direction and ear delays.
@@ -109,22 +174,67 @@ def extract(x,events,shift,pre,tail):
     peak=float(np.max(abs(out)));require(peak>0,'Silent extraction');gain=10**(-2/20)/peak
     return (out*gain).astype(np.float32),{'gain_scalar':gain,'pre_gain_peak':peak,'target_peak_dbfs':-2,'ranges':ranges}
 def main():
-    p=argparse.ArgumentParser(description=__doc__);p.add_argument('--config',required=True);p.add_argument('--dry-run',action='store_true');a=p.parse_args()
-    cp=Path(a.config).resolve();cfg=json.loads(cp.read_text());base=cp.parent
-    out=base/cfg.get('output_dir','output');out.mkdir(parents=True,exist_ok=True)
-    try:run(cfg,base,out,a.dry_run)
-    except DiagnosticError as e:
-        (out/'failure.json').write_text(json.dumps({'status':'diagnostic_failure','error':str(e)},indent=2));print('DIAGNOSTIC FAILURE:',e);raise SystemExit(2)
+    p=argparse.ArgumentParser(description=__doc__)
+    p.add_argument('--config',required=True,type=Path)
+    p.add_argument('--dry-run',action='store_true')
+    p.add_argument('--allow-missing-lfe',action='store_true',default=None,help='Accept seven directional responses when only LFE is absent')
+    p.add_argument('--ignore-leading-audio',action='store_true',default=None,help='Discard only extra leading events and audio before the first directional extraction or prefix')
+    p.add_argument('--batch',nargs='+',type=Path,metavar='RECORDING',help='Process recordings independently with the same config; paths are relative to the current directory')
+    p.add_argument('--output-dir',type=Path,help='Override output root; each batch input gets a separate subdirectory')
+    a=p.parse_args()
+    try:
+        cp=a.config.resolve();cfg=json.loads(cp.read_text());base=cp.parent
+        for option in ('allow_missing_lfe','ignore_leading_audio'):
+            if getattr(a,option) is not None:cfg[option]=getattr(a,option)
+        out=a.output_dir.resolve() if a.output_dir else base/cfg.get('output_dir','output')
+        out.mkdir(parents=True,exist_ok=True)
+        if a.batch:
+            manifest=out/'batch_results.json';require(not manifest.exists(),'Batch report already exists; choose a new output directory')
+            results=[];used=set()
+            for path in a.batch:
+                name=unique_stem(path.stem,used);job=out/name
+                try:
+                    require(not job.exists(),f'Output directory already exists: {name}')
+                    job.mkdir()
+                    run(dict(cfg,capture=str(path.resolve())),base,job,a.dry_run)
+                    results.append({'input':str(path),'output_directory':name,'status':'passed'})
+                except (DiagnosticError,OSError,ValueError,KeyError,struct.error) as error:
+                    results.append({'input':str(path),'output_directory':name,'status':'failed','error':str(error)})
+                    print(f'FAILED {path}: {error}')
+            manifest.write_text(json.dumps({'results':results},indent=2)+'\n',encoding='utf-8')
+            if any(result['status']=='failed' for result in results):raise SystemExit(2)
+        else:
+            try:run(cfg,base,out,a.dry_run)
+            except DiagnosticError as error:
+                (out/'failure.json').write_text(json.dumps({'status':'diagnostic_failure','error':str(error)},indent=2))
+                raise
+    except (DiagnosticError,OSError,ValueError,KeyError,struct.error) as error:
+        p.exit(2,f'Error: {error}\n')
+
+def unique_stem(stem,used):
+    candidate=stem;index=2
+    while candidate.casefold() in used:
+        candidate=f'{stem}_{index}';index+=1
+    used.add(candidate.casefold())
+    return candidate
 def run(cfg,base,out,dry):
     cfg = dict(cfg)
     cfg.setdefault('alignment', 'common_peak')
+    for option in ('allow_missing_lfe','ignore_leading_audio'):
+        require(isinstance(cfg.get(option,False),bool),f'{option} must be a boolean')
     sr,events,si=stimulus(base/cfg['stimulus'],cfg.get('source_channel_map'))
     loaded={};qa={'status':'dry_run' if dry else 'passed','stimulus':si,'routing':ROUTING,'azimuth_degrees':AZIMUTH,'events':events,'alignment_convention':cfg['alignment'],'captures':{}}
     require(cfg['alignment'] in ('common_peak','apple_onset','apple_peak'),'alignment must be common_peak, apple_onset or apple_peak')
     common_mode = cfg['alignment'] == 'common_peak'
     for name,key in [('Apple','apple'),('Far','capture')]:
         fs,x,info=read(base/cfg[key]);require(fs==sr and x.shape[1]==2,'Captures must be stereo at source sample rate; no silent resampling')
-        det,diag=detect(x,sr,cfg);(out/f'{name}_detected_candidates.json').write_text(json.dumps({'source':info,'detection':diag,'candidates':det},indent=2));rows=match(events,det,sr,cfg);loaded[name]=(x,rows);qa['captures'][name]={'source':info,'detection':diag,'events':rows}
+        det,diag=detect(x,sr,cfg)
+        candidate_path=out/f'{name}_detected_candidates.json'
+        candidate_path.write_text(json.dumps({'source':info,'detection':diag,'candidates':det},indent=2))
+        rows,diag,det=match_capture(x,sr,events,cfg,(det,diag))
+        candidate_path.write_text(json.dumps({'source':info,'detection':diag,'candidates':det},indent=2))
+        loaded[name]=(x,rows);qa['captures'][name]={'source':info,'detection':diag,'events':rows,
+            'leading_audio_override':bool(diag['ignored_leading_events'])}
     dirs=[i for i,e in enumerate(events) if e['label']!='LFE'];ar=loaded['Apple'][1];fr=loaded['Far'][1]
     differences={k:np.array([fr[i][k]-ar[i][k] for i in dirs]) for k in ['onset','peak']}
     shifts={k:int(np.rint(np.median(v))) for k,v in differences.items()}
@@ -157,20 +267,20 @@ def run(cfg,base,out,dry):
     for name,(x,rows) in loaded.items():
         sh=0 if name=='Apple' else shift
         for i in dirs:
+            allow_leading=cfg.get('ignore_leading_audio',False) and i==dirs[0]
             start=events[i]['sample']+sh-pre;end=events[i]['sample']+sh+tail
             require(start>=0 and end<=len(x),'Extraction outside capture')
-            require(rows[i]['onset']<end and (start<=rows[i]['onset'] or cfg.get('archive_negative_prefix',False)),'Window omits onset without archival permission')
+            require(rows[i]['onset']<end and (start<=rows[i]['onset'] or cfg.get('archive_negative_prefix',False) or allow_leading),'Window omits onset without archival permission')
             require(start <= rows[i]['peak'] < end, 'Extraction window omits the detected response peak')
             if common_mode:
                 if not cfg.get('archive_negative_prefix',False):
-                    omitted_prefix=x[rows[i]['search_start']:max(rows[i]['search_start'],start)]
-                    require(not np.any(omitted_prefix),f"{name}/{events[i]['label']}: window omits pre-response; enable prefix archival or increase pre_samples")
+                    check_prefix(x,rows[i],start,allow_leading,qa['captures'][name],f"{name}/{events[i]['label']}: window omits pre-response; enable prefix archival or increase pre_samples",i==dirs[0])
                 omitted_tail=x[max(end,rows[i]['search_start']):rows[i]['search_end']]
                 tail_limit=max(cfg['activity_floor'],rows[i]['noise_floor']*cfg['noise_multiplier'],rows[i]['peak_abs']*10**(cfg['activity_db']/20))
                 require(not np.any(abs(omitted_tail)>tail_limit),f"{name}/{events[i]['label']}: response tail exceeds extraction window; increase tail_samples")
             if cfg.get('archive_negative_prefix',False) and pre==0:
                 n=int(cfg.get('archive_prefix_samples',1024));require(n>0 and start>=n,'Invalid prefix length or prefix outside source')
-                require(not np.any(x[rows[i]['search_start']:max(rows[i]['search_start'],start-n)]),'Nonzero pre-response exceeds prefix archive; increase archive_prefix_samples')
+                check_prefix(x,rows[i],start-n,allow_leading,qa['captures'][name],'Nonzero pre-response exceeds prefix archive; increase archive_prefix_samples',i==dirs[0])
     sensitivity={}
     for db in ['-60','-80','-100','-120']:
         delta=np.array([fr[i]['onset_thresholds'][db]-ar[i]['onset_thresholds'][db] for i in dirs]);sensitivity[db]={'median_shift':int(np.rint(np.median(delta))),'min':int(delta.min()),'max':int(delta.max())}
@@ -186,7 +296,7 @@ def run(cfg,base,out,dry):
         meta['window_qa']=[]
         for i in dirs:
             e=events[i];d=rows[i];start=e['sample']+sh-pre;end=e['sample']+sh+tail
-            require(d['onset']<end and (start<=d['onset'] or cfg.get('archive_negative_prefix',False)),'Window does not retain onset; explicitly enable negative-prefix archival or increase pre_samples')
+            require(d['onset']<end and (start<=d['onset'] or cfg.get('archive_negative_prefix',False) or (cfg.get('ignore_leading_audio',False) and i==dirs[0])),'Window does not retain onset; explicitly enable negative-prefix archival or increase pre_samples')
             full=x[d['search_start']:d['search_end']];total=float(np.sum(full**2))
             lostpre=x[d['search_start']:max(d['search_start'],start)];losttail=x[min(end,d['search_end']):d['search_end']]
             meta['window_qa'].append({'label':e['label'],'output_onset':d['onset']-start,'output_pair_peak':d['peak']-start,'pre_window_energy_fraction':float(np.sum(lostpre**2))/total,'post_window_energy_fraction':float(np.sum(losttail**2))/total,'ear_peak_difference_samples':d['ear_peak_samples'][1]-d['ear_peak_samples'][0]})
@@ -196,7 +306,6 @@ def run(cfg,base,out,dry):
                 e=events[i];start=e['sample']+sh
                 require(start>=n,'Prefix outside source')
                 prefix[:,ROUTING[e['label']]]=x[start-n:start]
-                require(not np.any(x[rows[i]['search_start']:start-n]),'Nonzero pre-response exceeds prefix archive; increase archive_prefix_samples')
             pf=out/f'{name}_negative_time_prefix.wav';wavfile.write(pf,sr,(prefix*meta['gain_scalar']).astype(np.float32))
             meta['negative_time_prefix']={'file':pf.name,'frames':n,'relative_sample_range':[-n,-1],'same_gain_as_main':True,'sha256':hashlib.sha256(pf.read_bytes()).hexdigest()}
         if not dry:
@@ -207,8 +316,13 @@ def run(cfg,base,out,dry):
     (out/'qa.json').write_text(json.dumps(qa,indent=2)+'\n')
     with (out/'events.csv').open('w',newline='') as f:
         w=csv.writer(f);w.writerow(['direction','source_sample','Apple_onset','Apple_peak','Far_onset','Far_peak','Far_source_to_onset','Far_source_to_peak','Far_onset_after_shift','Apple_onset_relative','Far_onset_relative_after_shift'])
+        def relative(row,key,offset):
+            return row[key]-offset if key in row else ''
         for e,ad,fd in zip(events,ar,fr):
-            row=[e['label'],e['sample'],ad['onset'],ad['peak'],fd['onset'],fd['peak'],fd['onset']-e['sample'],fd['peak']-e['sample'],fd['onset']-shift,ad['onset']-e['sample'],fd['onset']-shift-e['sample']];w.writerow(row);print(','.join(map(str,row)))
+            row=[e['label'],e['sample'],ad.get('onset',''),ad.get('peak',''),fd.get('onset',''),fd.get('peak',''),
+                 relative(fd,'onset',e['sample']),relative(fd,'peak',e['sample']),relative(fd,'onset',shift),
+                 relative(ad,'onset',e['sample']),relative(fd,'onset',shift+e['sample'])]
+            w.writerow(row);print(','.join(map(str,row)))
     plots(out,loaded,events,shift,sr)
     print('Selected pair-shared global shift:',shift,'samples; Apple shift=0. QA:',out/'qa.json')
 def plots(out,loaded,events,shift,sr):

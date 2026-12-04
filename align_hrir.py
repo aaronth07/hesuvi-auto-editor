@@ -12,7 +12,7 @@ from pathlib import Path
 import numpy as np
 from scipy.io import wavfile
 
-from dirac_to_hesuvi import DiagnosticError, ROUTING, read, require, stimulus, detect, match, extract, channel_mask
+from dirac_to_hesuvi import DiagnosticError, ROUTING, read, require, stimulus, match_capture, check_prefix, extract, channel_mask, unique_stem
 
 DETECTION = {'activity_floor': 1e-7, 'activity_db': -100, 'noise_multiplier': 20,
              'quiet_gap_seconds': .15, 'onset_floor': 1e-8, 'onset_db': -80,
@@ -137,7 +137,7 @@ def align(samples, reference, allow_leading_truncation=False):
     }
 
 
-def align_capture(samples, reference, events):
+def align_capture(samples, reference, events, allow_missing_lfe=False, ignore_leading_audio=False):
     """Extract a raw capture using the actual stimulus and edited reference peaks."""
     samples = np.asarray(samples, dtype=np.float64)
     require(samples.ndim == 2 and samples.shape[1] == 2 and len(samples) > 0,
@@ -146,21 +146,24 @@ def align_capture(samples, reference, events):
             'Capture contains nonfinite or clipped samples')
     # Validate the reference using the same rules as edited-input alignment.
     reference_peaks = peak_positions(validate_hrir(reference, 'Reference'))
-    rows = match(events, detect(samples, 48000, DETECTION)[0], 48000, DETECTION)
+    require(isinstance(allow_missing_lfe,bool) and isinstance(ignore_leading_audio,bool), 'Capture overrides must be booleans')
+    config=dict(DETECTION,allow_missing_lfe=allow_missing_lfe,ignore_leading_audio=ignore_leading_audio)
+    rows, diagnostics, _ = match_capture(samples,48000,events,config)
     directions = [row for row in rows if row['label'] != 'LFE']
     require(len(directions) == 7, 'Expected seven directional events')
     reference_anchor = int(np.median([row['pair_peak_sample'] for row in reference_peaks]))
     capture_anchor = int(np.median([row['peak']-row['sample'] for row in directions]))
     shift = capture_anchor-reference_anchor
     require(min(np.diff([e['sample'] for e in events])) >= 24000, 'Stimulus events overlap the 24,000-sample extraction window')
-    for row in directions:
+    omissions={'leading_audio_override':bool(diagnostics['ignored_leading_events'])}
+    for index,row in enumerate(directions):
         label = row['label']; start = row['sample']+shift; end = start+24000
         require(row['substantial_feature_lead_samples'] <= 48, f'{label}: ambiguous peak anchor')
         require(start >= 1024 and end <= len(samples), f'{label}: extraction or prefix exceeds capture bounds')
         require(start <= row['peak'] < end, f'{label}: extraction omits the detected response peak')
         require(row['onset'] < end, f'{label}: extraction ends before the onset')
-        require(not np.any(samples[row['search_start']:max(row['search_start'],start-1024)]),
-                f'{label}: nonzero pre-response exceeds the 1024-sample prefix archive')
+        check_prefix(samples,row,start-1024,ignore_leading_audio and index==0,omissions,
+                     f'{label}: nonzero pre-response exceeds the 1024-sample prefix archive',index==0)
         limit = max(DETECTION['activity_floor'],row['noise_floor']*DETECTION['noise_multiplier'],row['peak_abs']*10**(DETECTION['activity_db']/20))
         require(not np.any(np.abs(samples[max(end,row['search_start']):row['search_end']]) > limit),
                 f'{label}: response tail exceeds the extraction window')
@@ -172,6 +175,7 @@ def align_capture(samples, reference, events):
     prefix = (prefix*metadata['gain_scalar']).astype(np.float32)
     reference_by_label = {row['label']:row['pair_peak_sample'] for row in reference_peaks}
     report = {'status':'passed','workflow':'raw_capture','events':rows,'reference_events':reference_peaks,
+              'detection':diagnostics,**omissions,
               'routing':ROUTING,'alignment':{'method':'common_median_pair_peak',
               'selected_shift_samples':shift,'reference_median_peak_samples':reference_anchor,
               'capture_median_peak_samples':capture_anchor,
@@ -181,51 +185,80 @@ def align_capture(samples, reference, events):
     return output,prefix,report
 
 
+def process_file(args):
+    args.reference = args.reference or asset_path('apple-reference.wav')
+    require(args.output.suffix.lower() == '.wav', 'Output filename must end in .wav')
+    require(args.output.resolve() not in (args.input.resolve(), args.reference.resolve()),
+            'Output must be a different file from input and reference')
+    require(not args.output.exists(), 'Output already exists; choose a new filename')
+    rate, samples, info = read_input(args.input)
+    reference_rate, reference, reference_info = read_input(args.reference)
+    require(rate == reference_rate == 48000, 'Input and reference must be native 48,000 Hz')
+    require(args.capture or args.stimulus is None, '--stimulus applies only to --capture')
+    prefix = None
+    if args.capture:
+        args.stimulus = args.stimulus or asset_path('dirac-7.1.wav')
+        source_rate, events, _ = stimulus(args.stimulus, ['FL','FR','FC','LFE','BL','BR','SL','SR'])
+        require(source_rate == rate, 'Stimulus must be native 48,000 Hz')
+        expected_labels = ['FL','SL','BL','FC','FR','SR','BR','LFE']
+        require([(e['label'],e['sample'],e['amplitude']) for e in events] == [(label,48000*(i+1),32767/32768) for i,label in enumerate(expected_labels)], 'Use the supplied original 7.1 Dirac stimulus')
+        output, prefix, report = align_capture(samples, reference, events, args.allow_missing_lfe, args.ignore_leading_audio)
+    else:
+        output, report = align(samples, reference, args.allow_leading_truncation)
+    report.update(input=info, reference=reference_info)
+    report['extraction']['sample_rate'] = rate
+    report_path = args.output.with_suffix('.json')
+    require(not report_path.exists(), 'Output report already exists; choose a new filename')
+    prefix_path = args.output.with_name(args.output.stem+'_negative_time_prefix.wav')
+    require(prefix is None or not prefix_path.exists(), 'Output prefix already exists; choose a new filename')
+    args.output.parent.mkdir(parents=True, exist_ok=True)
+    wavfile.write(args.output, rate, output)
+    if prefix is not None:
+        wavfile.write(prefix_path, rate, prefix)
+    report_path.write_text(json.dumps(report, indent=2)+'\n', encoding='utf-8')
+    print(f"Applied common shift: {report['alignment']['selected_shift_samples']} samples")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--input', required=True, type=Path)
-    parser.add_argument('--reference', type=Path, help='Default: bundled Apple reference')
-    parser.add_argument('--output', required=True, type=Path)
-    parser.add_argument('--capture', action='store_true', help='Convert a raw stereo stimulus recording instead of an edited HRIR')
-    parser.add_argument('--allow-leading-truncation', action='store_true', help='Allow edited-HRIR alignment to discard leading samples above the noise threshold')
-    parser.add_argument('--stimulus', type=Path, help='Default with --capture: bundled 7.1 Dirac WAV')
-    args = parser.parse_args()
+    inputs=parser.add_mutually_exclusive_group(required=True)
+    inputs.add_argument('--input',type=Path)
+    inputs.add_argument('--batch',nargs='+',type=Path,metavar='INPUT',help='Process inputs independently and continue after failures')
+    parser.add_argument('--reference',type=Path,help='Default: bundled Apple reference')
+    parser.add_argument('--output',type=Path,help='Output WAV for one input')
+    parser.add_argument('--output-dir',type=Path,help='Batch output directory; filenames use INPUT_aligned.wav')
+    parser.add_argument('--capture',action='store_true',help='Convert a raw stereo stimulus recording instead of an edited HRIR')
+    parser.add_argument('--allow-leading-truncation',action='store_true',help='Allow edited-HRIR alignment to discard leading samples above the noise threshold')
+    parser.add_argument('--allow-missing-lfe',action='store_true',help='With --capture, accept seven directional responses when only LFE is absent')
+    parser.add_argument('--ignore-leading-audio',action='store_true',help='With --capture, discard extra leading events and audio before the first directional prefix')
+    parser.add_argument('--stimulus',type=Path,help='Default with --capture: bundled 7.1 Dirac WAV')
+    args=parser.parse_args()
     try:
-        args.reference = args.reference or asset_path('apple-reference.wav')
-        require(args.output.suffix.lower() == '.wav', 'Output filename must end in .wav')
-        require(args.output.resolve() not in (args.input.resolve(), args.reference.resolve()),
-                'Output must be a different file from input and reference')
-        require(not args.output.exists(), 'Output already exists; choose a new filename')
-        rate, samples, info = read_input(args.input)
-        reference_rate, reference, reference_info = read_input(args.reference)
-        require(rate == reference_rate == 48000, 'Input and reference must be native 48,000 Hz')
-        require(args.capture or args.stimulus is None, '--stimulus applies only to --capture')
-        prefix = None
-        if args.capture:
-            args.stimulus = args.stimulus or asset_path('dirac-7.1.wav')
-            source_rate, events, _ = stimulus(args.stimulus, ['FL','FR','FC','LFE','BL','BR','SL','SR'])
-            require(source_rate == rate, 'Stimulus must be native 48,000 Hz')
-            expected_labels = ['FL','SL','BL','FC','FR','SR','BR','LFE']
-            require([(e['label'],e['sample'],e['amplitude']) for e in events] == [(label,48000*(i+1),32767/32768) for i,label in enumerate(expected_labels)], 'Use the supplied original 7.1 Dirac stimulus')
-            output, prefix, report = align_capture(samples, reference, events)
+        require(args.capture or not (args.allow_missing_lfe or args.ignore_leading_audio), 'Raw capture overrides require --capture')
+        if args.batch:
+            require(args.output is None and args.output_dir is not None, 'Use --output-dir with --batch')
+            args.output_dir.mkdir(parents=True,exist_ok=True)
+            manifest=args.output_dir/'batch_results.json'
+            require(not manifest.exists(),'Batch report already exists; choose a new output directory')
+            results=[];used=set()
+            for path in args.batch:
+                output=args.output_dir/(unique_stem(path.stem,used)+'_aligned.wav')
+                job=argparse.Namespace(**dict(vars(args),input=path,output=output))
+                try:
+                    process_file(job)
+                    results.append({'input':str(path),'output':output.name,'status':'passed'})
+                except (DiagnosticError,OSError,ValueError,struct.error) as error:
+                    results.append({'input':str(path),'output':output.name,'status':'failed','error':str(error)})
+                    print(f'FAILED {path}: {error}')
+            manifest.write_text(json.dumps({'results':results},indent=2)+'\n',encoding='utf-8')
+            if any(result['status']=='failed' for result in results):raise SystemExit(2)
         else:
-            output, report = align(samples, reference, args.allow_leading_truncation)
-        report.update(input=info, reference=reference_info)
-        report['extraction']['sample_rate'] = rate
-        report_path = args.output.with_suffix('.json')
-        require(not report_path.exists(), 'Output report already exists; choose a new filename')
-        prefix_path = args.output.with_name(args.output.stem+'_negative_time_prefix.wav')
-        require(prefix is None or not prefix_path.exists(), 'Output prefix already exists; choose a new filename')
-        args.output.parent.mkdir(parents=True, exist_ok=True)
-        wavfile.write(args.output, rate, output)
-        if prefix is not None:
-            wavfile.write(prefix_path, rate, prefix)
-        report_path.write_text(json.dumps(report, indent=2)+'\n', encoding='utf-8')
-        print(f"Applied common shift: {report['alignment']['selected_shift_samples']} samples")
+            require(args.output is not None and args.output_dir is None, 'Use --output with --input')
+            process_file(args)
     except LeadingSamplesWarning as warning:
-        parser.exit(3, f'Warning: {warning}\n')
-    except (DiagnosticError, OSError, ValueError, struct.error) as error:
-        parser.exit(2, f'Error: {error}\n')
+        parser.exit(3,f'Warning: {warning}\n')
+    except (DiagnosticError,OSError,ValueError,struct.error) as error:
+        parser.exit(2,f'Error: {error}\n')
 
 
 if __name__ == '__main__':

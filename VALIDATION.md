@@ -2,7 +2,7 @@
 
 ## Processing
 
-The current suites pass 27 Python tests and 28 Node tests. The original `dirac_to_hesuvi.py` remains byte-identical to the supplied CommonTiming Fix. Browser processing and `align_hrir.py` use the same common-median pair-peak convention, one global gain, and HeSuVi channel order.
+Browser processing and both Python scripts use the same common-median pair-peak convention, one global gain, and HeSuVi channel order. Regression tests compare default processing against the supplied CommonTiming Fix. Synthetic fixtures also cover a missing LFE response, leading audio before the first response, and batch processing with individual file failures.
 
 Complete float32 main and prefix comparisons pass against the original converter for synthetic common shifts, nonuniform directional timing, and the supplied output fixtures. Delayed convolution, channel order, ear peak differences, clipping, nonfinite samples, malformed WAVs, noise, missing/extra events, extraction bounds, prefix capacity, and omitted tails are covered. Native PCM and IEEE-float decoding is checked, including PCM16 and float64 edited inputs.
 
@@ -20,6 +20,6 @@ Background light opacity is 0.260 in the default dark theme and 0.180 in light, 
 
 ## Publication and limits
 
-GitHub Pages publishes `main:/docs` from this repository. The old Spatial Audio Tools address retains only its redirect/link. The standalone application includes the two reference WAVs, scripts, static app, and tests; capture recordings, generated outputs, local reports, and screenshots are excluded. Private validation remains local.
+GitHub Pages publishes `main:/docs` from this repository. The standalone application includes the two reference WAVs, scripts, static app, and tests. Capture recordings, generated outputs, local reports, and screenshots are excluded.
 
 The common-median convention does not identify physical direct-path arrival or separate capture-start delay from renderer latency. Identical source impulses cannot independently prove downstream speaker routing. Samples already removed during earlier editing cannot be restored.

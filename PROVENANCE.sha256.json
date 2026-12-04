@@ -1,12 +1,16 @@
 {
-  "format_version": 2,
+  "format_version": 3,
   "scope": "Python reference, browser application, tests, public calibration, and the two explicitly authorized reference WAVs. Capture recordings and converted listening files are excluded.",
   "converter_provenance": {
     "file": "dirac_to_hesuvi.py",
-    "version": "supplied CommonTiming Fix",
-    "sha256": "ba74203aa650019cd70958b602bd0c1b6c1cd605a0896a59dece1d3d19d3e133",
     "original_git_commit": "04753c7",
-    "original_sha256": "3148ba6209352d5b9c19ae15725724b0c6a0fa28bed0522981fa9148e8a43113"
+    "original_sha256": "3148ba6209352d5b9c19ae15725724b0c6a0fa28bed0522981fa9148e8a43113",
+    "baseline": {
+      "version": "supplied CommonTiming Fix",
+      "git_commit": "50d190f3f702f9c6d950c06648a390114c8f223a",
+      "sha256": "ba74203aa650019cd70958b602bd0c1b6c1cd605a0896a59dece1d3d19d3e133"
+    },
+    "sha256": "35a946c8030c90e596efc25b804fc8103a0083eb48162319b3bbe21515a4fb93"
   },
   "calibration_provenance": {
     "file": "presets/known_7_1_calibration.json",
@@ -15,9 +19,9 @@
   "validation_record": "VALIDATION.md",
   "edited_hrir_converter": {
     "file": "align_hrir.py",
-    "sha256": "e99a7213550a6394b8410d3f97fd38c6b85f26dc8c4ec819629a105cc8ddaf0a",
+    "sha256": "5ef0113f1f7e45f17692112ca1c3557327843dde65f6a2b15a8cf385fafe1cf9",
     "alignment": "common_median_pair_peak",
-    "reference": "User-selected 14-channel HeSuVi WAV, analyzed locally."
+    "reference": "Bundled Apple reference or a user-selected 14-channel HeSuVi WAV, analyzed locally."
   },
   "bundled_assets": [
     {

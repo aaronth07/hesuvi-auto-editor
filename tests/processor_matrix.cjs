@@ -123,6 +123,53 @@ test("rejects missing and extra events", async () => {
   await assert.rejects(run(makeWave(extra)), /Expected 8 events/);
 });
 
+test("missing LFE keeps the exact directional WAV, prefix, timing and gain", async () => {
+  const missing = baseSamples.slice();
+  missing.fill(0, 2 * 380000);
+  missing[2 * (384000 + 6)] = 1e-8;
+  await assert.rejects(run(makeWave(missing)), /Allow a missing LFE event/);
+  const [original, bypassed] = await Promise.all([
+    run(makeWave(baseSamples), {allow_missing_lfe: true}),
+    run(makeWave(missing), {allow_missing_lfe: true}),
+  ]);
+  assert.equal(original.report.detection.lfe_status, "detected");
+  assert.equal(bypassed.report.detection.lfe_status, "missing");
+  assert.equal(bypassed.report.discarded_lfe_energy, null);
+  assert.deepEqual(bypassed.wav, original.wav);
+  assert.deepEqual(bypassed.prefix, original.prefix);
+  assert.deepEqual(bypassed.report.alignment, original.report.alignment);
+  assert.equal(bypassed.report.extraction.gain_scalar, original.report.extraction.gain_scalar);
+
+  const missingDirection = baseSamples.slice();
+  missingDirection.fill(0, 2 * 96000, 2 * 100000);
+  await assert.rejects(run(makeWave(missingDirection), {allow_missing_lfe: true}), /schedule mismatch/);
+  missingDirection.set(baseSamples.subarray(2 * 96000, 2 * 100000), 2 * 96000);
+  missingDirection.fill(0, 2 * 48000, 2 * 52000);
+  await assert.rejects(run(makeWave(missingDirection), {allow_missing_lfe: true}), /schedule mismatch/);
+});
+
+test("the leading-audio override is limited to the first response", async () => {
+  const early = baseSamples.slice();
+  early[2 * 25000] = .5;
+  early[2 * 46900] = .00001;
+  await assert.rejects(run(makeWave(early)), /Ignore audio before the first response/);
+  const [original, overridden] = await Promise.all([
+    run(makeWave(baseSamples)),
+    run(makeWave(early), {ignore_leading_audio: true}),
+  ]);
+  assert.equal(overridden.report.detection.ignored_leading_events, 1);
+  assert.equal(overridden.report.leading_audio_override, true);
+  assert.deepEqual(overridden.wav, original.wav);
+  assert.deepEqual(overridden.prefix, original.prefix);
+
+  early[2 * 94900] = .00001;
+  await assert.rejects(run(makeWave(early), {ignore_leading_audio: true}), /SL: nonzero audio/);
+
+  const interleaved = baseSamples.slice();
+  interleaved[2 * 72000] = .5;
+  await assert.rejects(run(makeWave(interleaved), {ignore_leading_audio: true}), /schedule mismatch/);
+});
+
 test("rejects wrong sample rate and channel count", async () => {
   await assert.rejects(run(makeWave(baseSamples, { sampleRate: 44100 })), /48,000 Hz/);
   const mono = new Float32Array(baseSamples.length / 2);

@@ -4,6 +4,8 @@
   "capture": "sources/capture-stereo.wav",
   "output_dir": "output",
   "alignment": "common_peak",
+  "allow_missing_lfe": false,
+  "ignore_leading_audio": false,
   "onset_db": -80,
   "onset_floor": 1e-08,
   "activity_db": -100,
