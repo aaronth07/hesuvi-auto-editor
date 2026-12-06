@@ -1,5 +1,5 @@
 // Single-input common_peak equivalent of the supplied Python reference.
-export const PROCESSOR_VERSION = '3.2.0';
+export const PROCESSOR_VERSION = '3.2.1';
 export const MEMORY_LIMIT_BYTES = 128 * 1024 * 1024;
 export const ROUTING = Object.freeze({FL:[0,1],SL:[2,3],BL:[4,5],FC:[6,13],FR:[8,7],SR:[10,9],BR:[12,11]});
 const LABELS = ['FL','SL','BL','FC','FR','SR','BR','LFE'];
@@ -114,16 +114,30 @@ function decode(buffer,info) {
   return {x,a};
 }
 function detect(x,a,{allow_missing_lfe=false,ignore_leading_audio=false}={}) {
-  let peak=0;for(const v of a)peak=Math.max(peak,v);
+  let peak=0,peakIndex=0;
+  for(let i=0;i<a.length;i++)if(a[i]>peak){peak=a[i];peakIndex=i;}
   requireValue(peak>0,'Silent capture.');
-  const noise=median(a),threshold=Math.max(CFG.activity_floor,noise*CFG.noise_multiplier,peak*10**(CFG.activity_db/20));
-  const gap=nearestEven(CFG.quiet_gap_seconds*48000),regions=[];
-  let first=-1,last=-1;
-  for(let i=0;i<a.length;i++)if(a[i]>threshold) {
-    if(first<0)first=i;else if(i-last>gap){regions.push([first,last+1]);first=i;}
-    last=i;
+  const captureNoise=median(a),gap=nearestEven(CFG.quiet_gap_seconds*48000);
+  function groupRegions(threshold){
+    const regions=[];
+    let first=-1,last=-1;
+    for(let i=0;i<a.length;i++)if(a[i]>threshold){
+      if(first<0)first=i;else if(i-last>gap){regions.push([first,last+1]);first=i;}
+      last=i;
+    }
+    if(first>=0)regions.push([first,last+1]);
+    return regions;
   }
-  if(first>=0)regions.push([first,last+1]);
+  let noise=captureNoise,threshold=Math.max(CFG.activity_floor,noise*CFG.noise_multiplier,peak*10**(CFG.activity_db/20));
+  let regions=groupRegions(threshold),usedLocalNoise=false;
+  if(regions.length<7){
+    // Quiet padding can lower the overall median below the background noise near the responses.
+    const localNoise=median(a.subarray(Math.max(0,peakIndex-24000),peakIndex+24000));
+    const localThreshold=localNoise*Math.max(32,CFG.noise_multiplier);
+    if(localNoise>noise&&localThreshold>threshold){
+      noise=localNoise;threshold=localThreshold;regions=groupRegions(threshold);usedLocalNoise=true;
+    }
+  }
   requireValue(regions.length>0,'No events above noise.');
   function describe([lo,hi],j,left,right) {
     let p=-1,pk=left,ears=[left,left],earValues=[-1,-1];
@@ -164,7 +178,7 @@ function detect(x,a,{allow_missing_lfe=false,ignore_leading_audio=false}={}) {
       failure='Event schedule mismatch: all seven directional responses must match the stimulus schedule.';
       continue;
     }
-    return {details,diagnostics:{activity_threshold:threshold,median_abs_pair_noise:noise,event_count:regions.length,matched_event_count:count,lfe_status:count===8?'detected':'missing',ignored_leading_events:skipped}};
+    return {details,diagnostics:{activity_threshold:threshold,median_abs_pair_noise:captureNoise,effective_noise_floor:noise,used_local_noise:usedLocalNoise,event_count:regions.length,matched_event_count:count,lfe_status:count===8?'detected':'missing',ignored_leading_events:skipped}};
   }
   const leadingHint=!ignore_leading_audio?' If extra sound precedes the first response, enable Ignore audio before the first response.':'';
   if(failure)throw new Error(failure+leadingHint);
@@ -272,19 +286,19 @@ export async function processWave(arrayBuffer,options={},progress=()=>{},referen
     requireValue(!prefixSamples||start>=prefixSamples,`${e.label}: prefix archive exceeds capture bounds.`);
     requireValue(e.onset<end,`${e.label}: extraction ends before the onset; increase Response length in Advanced settings.`);
     const retainedStart=start-prefixSamples;
+    const prefixNoiseLimit=e.noise_floor*6;
     let omittedPeak=0;
-    for(let i=e.search_start;i<retainedStart;i++) {
-      if(a[i]===0)continue;
-      requireValue(ignoreLeading,`${e.label}: ${prefixSamples?'nonzero audio before the 1024-sample prefix archive.':'nonzero audio before extraction.'}${leadingHelp}`);
-      omittedPeak=Math.max(omittedPeak,a[i]);
+    for(let i=e.search_start;i<retainedStart;i++)omittedPeak=Math.max(omittedPeak,a[i]);
+    if(omittedPeak>prefixNoiseLimit){
+      requireValue(ignoreLeading,`${e.label}: ${prefixSamples?'audio above the noise limit before the 1024-sample prefix archive.':'audio above the noise limit before extraction.'}${leadingHelp}`);
+      ignoredLeadingAudio.push({start_inclusive:e.search_start,end_exclusive:retainedStart,peak_abs:omittedPeak,noise_limit_abs:prefixNoiseLimit});
     }
-    if(omittedPeak>0)ignoredLeadingAudio.push({start_inclusive:e.search_start,end_exclusive:retainedStart,peak_abs:omittedPeak});
     const tailLimit=Math.max(CFG.activity_floor,e.noise_floor*CFG.noise_multiplier,e.peak_abs*10**(CFG.activity_db/20));
     for(let i=Math.max(end,e.search_start);i<e.search_end;i++)requireValue(a[i]<=tailLimit,`${e.label}: response tail exceeds the extraction window; increase Response length in Advanced settings.`);
     for(let i=start;i<end;i++)peak=Math.max(peak,a[i]);
     const total=energy(x,e.search_start,e.search_end),lostPre=energy(x,e.search_start,Math.max(e.search_start,start)),lostTail=energy(x,Math.min(end,e.search_end),e.search_end);
     ranges.push({label:e.label,source_start_inclusive:start,source_end_exclusive:end,output_channels:ROUTING[e.label]});
-    windowQA.push({label:e.label,output_onset:e.onset-start,output_pair_peak:e.peak-start,pre_window_energy:lostPre,post_window_energy:lostTail,total_search_energy:total,pre_window_energy_fraction:lostPre/total,post_window_energy_fraction:lostTail/total,ear_peak_difference_samples:e.ear_peak_samples[1]-e.ear_peak_samples[0]});
+    windowQA.push({label:e.label,output_onset:e.onset-start,output_pair_peak:e.peak-start,pre_window_energy:lostPre,post_window_energy:lostTail,total_search_energy:total,pre_window_energy_fraction:lostPre/total,post_window_energy_fraction:lostTail/total,omitted_prefix_peak_abs:omittedPeak,prefix_noise_limit_abs:prefixNoiseLimit,ear_peak_difference_samples:e.ear_peak_samples[1]-e.ear_peak_samples[0]});
   }
   requireValue(peak>0,'Silent extraction.');const gain=10**(-2/20)/peak;
   progress('Writing 14-channel WAV');const {buffer:wav,outputPeak}=writeWave(x,events,shift,pre,tail,gain);
@@ -294,6 +308,6 @@ export async function processWave(arrayBuffer,options={},progress=()=>{},referen
     alignment:{convention:'common_peak',method:'common_median_pair_peak',reference_median_peak_samples:referenceAnchor,capture_median_peak_samples:shift+referenceAnchor,reference_peak_offsets_samples:reference?.peak_samples??null,reference_source:reference?'measured_wav':'saved_calibration',reference_input:reference?.input??null,output_peak_samples:directions.map(e=>e.peak-e.sample-shift),reference_residuals_are_acceptance_criteria:false,physical_latency_identifiable:false,expected_pair_peak_sample:referenceAnchor,selected_shift_samples:shift,selected_shift_seconds:shift/48000,peak_offsets_samples:offsets,residual_samples:residual,reference_waveform_correlation_performed:false},
     extraction:{pre_samples:pre,tail_samples:tail,shift_samples:shift,sample_rate:48000,output_frames:pre+tail,output_channels:14,time_zero_output_sample:pre,gain_scalar:gain,pre_gain_peak:peak,target_peak_dbfs:-2,output_peak:outputPeak,output_peak_dbfs:20*Math.log10(outputPeak),dtype:'float32',ranges,window_qa:windowQA,negative_time_prefix:prefix?{frames:prefixSamples,relative_sample_range:[-prefixSamples,-1],same_gain_as_main:true,sha256:prefixHash}:null,sha256:outputHash},
     discarded_lfe_energy:lfe?energy(x,lfe.search_start,lfe.search_end):null,
-    limitations:[reference?'Reference peak positions are measured from the supplied WAV.':'Uses the saved 53-sample calibration.','Chronological event identity is assumed; identical impulses cannot independently prove renderer routing.','Capture-start delay and renderer latency cannot be separated. Peak calibration does not identify physical direct-path arrival.','Common-peak mode measures peak positions; waveform cross-correlation is not an acceptance criterion in the offline reference.','The negative-time prefix uses the main gain. The first response can omit earlier audio only with the explicit override. Above-threshold tail truncation is rejected.','No resampling, drift correction, EQ, amplitude taper, phase change, independent ear alignment or per-channel normalization.']};
+    limitations:[reference?'Reference peak positions are measured from the supplied WAV.':'Uses the saved 53-sample calibration.','Chronological event identity is assumed; identical impulses cannot independently prove renderer routing.','Capture-start delay and renderer latency cannot be separated. Peak calibration does not identify physical direct-path arrival.','Common-peak mode measures peak positions; waveform cross-correlation is not an acceptance criterion in the offline reference.','The negative-time prefix uses the main gain. Omitting above-noise audio before the first response requires the explicit override. Above-threshold tail truncation is rejected.','No resampling, drift correction, EQ, amplitude taper, phase change, independent ear alignment or per-channel normalization.']};
   progress('Complete');return {wav,prefix,report};
 }

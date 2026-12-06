@@ -2,7 +2,7 @@
 
 ## Processing
 
-Browser processing and both Python scripts use the same common-median pair-peak convention, one global gain, and HeSuVi channel order. Regression tests compare default processing against the supplied CommonTiming Fix. Synthetic fixtures also cover a missing LFE response, leading audio before the first response, and batch processing with individual file failures.
+Browser processing and both Python scripts use the same common-median pair-peak convention, one global gain, and HeSuVi channel order. Regression tests compare default processing against the supplied CommonTiming Fix. Synthetic fixtures also cover a missing LFE response, leading audio before the first response, batch processing with individual file failures, and background noise in recordings with long quiet padding.
 
 Complete float32 main and prefix comparisons pass against the original converter for synthetic common shifts, nonuniform directional timing, and the supplied output fixtures. Delayed convolution, channel order, ear peak differences, clipping, nonfinite samples, malformed WAVs, noise, missing/extra events, extraction bounds, prefix capacity, and omitted tails are covered. Native PCM and IEEE-float decoding is checked, including PCM16 and float64 edited inputs.
 

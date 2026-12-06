@@ -66,16 +66,29 @@ def detect(x,sr,cfg):
     """Group significant activity with quiet gaps; fail closed if event count differs."""
     a=np.max(abs(x),axis=1); peak=float(a.max());require(peak>0,'Silent capture')
     noise=float(np.median(a));threshold=max(cfg['activity_floor'],noise*cfg['noise_multiplier'],peak*10**(cfg['activity_db']/20))
-    ix=np.flatnonzero(a>threshold);require(len(ix)>0,'No events above noise')
-    splits=np.flatnonzero(np.diff(ix)>round(cfg['quiet_gap_seconds']*sr))
-    regions=list(zip(np.r_[ix[0],ix[splits+1]],np.r_[ix[splits],ix[-1]]))
-    regions=[(int(a),int(b)+1) for a,b in regions]
+    def group_regions(limit):
+        ix=np.flatnonzero(a>limit);require(len(ix)>0,'No events above noise')
+        splits=np.flatnonzero(np.diff(ix)>round(cfg['quiet_gap_seconds']*sr))
+        regions=zip(np.r_[ix[0],ix[splits+1]],np.r_[ix[splits],ix[-1]])
+        return [(int(lo),int(hi)+1) for lo,hi in regions]
+    regions=group_regions(threshold)
+    effective_noise=noise;used_local_noise=False
+    if len(regions)<7:
+        # Long quiet padding can hide the background noise around the responses.
+        pk=int(np.argmax(a));half_window=round(.5*sr)
+        local_noise=float(np.median(a[max(0,pk-half_window):min(len(a),pk+half_window)]))
+        retry_threshold=max(threshold,local_noise*32,local_noise*cfg['noise_multiplier'])
+        if local_noise>noise and retry_threshold>threshold:
+            regions=group_regions(retry_threshold)
+            threshold=retry_threshold;effective_noise=local_noise;used_local_noise=True
     details=[]
     for j,(lo,hi) in enumerate(regions):
         left=0 if j==0 else (regions[j-1][1]+lo)//2
         right=len(x) if j+1==len(regions) else (hi+regions[j+1][0])//2
-        details.append(describe_region(x,a,noise,cfg,lo,hi,left,right))
-    return details,{'activity_threshold':threshold,'median_abs_pair_noise':noise,'event_count':len(details)}
+        details.append(describe_region(x,a,effective_noise,cfg,lo,hi,left,right))
+    return details,{'activity_threshold':threshold,'median_abs_pair_noise':noise,
+                    'effective_noise_floor':effective_noise,'used_local_noise':used_local_noise,
+                    'event_count':len(details)}
 def match(events,det,sr,cfg,samples=None):
     """Match the full schedule first, then optionally the seven original directions.
 
@@ -131,14 +144,16 @@ def match_capture(samples,sr,events,cfg,detection=None):
 def check_prefix(samples,row,end,allow_omission,report,message,first_direction=False):
     start=row['search_start'];end=max(start,end)
     omitted=samples[start:end]
-    if np.any(omitted):
+    peak=float(np.max(abs(omitted))) if len(omitted) else 0.
+    noise_limit=6*row['noise_floor']
+    if peak>noise_limit:
         if first_direction and not allow_omission:
             message+='; review leading audio and use --ignore-leading-audio to discard it before the first directional extraction or prefix'
         require(allow_omission,message)
         report['leading_audio_override']=True
         report.setdefault('ignored_leading_audio',[]).append({
             'start_inclusive':start,'end_exclusive':end,
-            'peak_abs':float(np.max(abs(omitted)))})
+            'peak_abs':peak,'noise_limit_abs':noise_limit})
 
 def common_peak_shift(events, reference_rows, capture_rows):
     """Choose one crop offset; preserve renderer-specific direction and ear delays.

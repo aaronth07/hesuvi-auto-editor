@@ -57,6 +57,61 @@ class CaptureOptionTests(unittest.TestCase):
         self.assertEqual(report['detection']['lfe_status'],'detected')
         self.assertFalse(report['leading_audio_override'])
 
+    def test_quiet_padding_retries_using_noise_near_strongest_response(self):
+        capture,reference,events=self.fixture()
+        padded=np.zeros((len(capture)*3,2))
+        padded[:len(capture)]=capture
+        active=padded[:412000]
+        active[active==0]=2e-5
+        padded[-6,0]=4e-4
+        output,prefix,report=align_capture(padded,reference,events)
+        diagnostics=report['detection']
+        self.assertEqual(diagnostics['event_count'],8)
+        self.assertEqual(diagnostics['median_abs_pair_noise'],0)
+        self.assertEqual(diagnostics['effective_noise_floor'],2e-5)
+        self.assertTrue(diagnostics['used_local_noise'])
+        self.assertAlmostEqual(diagnostics['activity_threshold'],32*2e-5)
+        self.assertEqual(report['alignment']['selected_shift_samples'],1000)
+        self.assertFalse(report['leading_audio_override'])
+        gain=report['extraction']['gain_scalar']
+        for event in events[:-1]:
+            start=event['sample']+1000
+            channels=d.ROUTING[event['label']]
+            np.testing.assert_array_equal(output[:,channels],(padded[start:start+24000]*gain).astype(np.float32))
+            np.testing.assert_array_equal(prefix[:,channels],(padded[start-1024:start]*gain).astype(np.float32))
+        rows,diagnostics=d.detect(padded,48000,dict(DETECTION,noise_multiplier=40))
+        self.assertAlmostEqual(diagnostics['activity_threshold'],40*2e-5)
+        self.assertTrue(all(row['noise_floor']==2e-5 for row in rows))
+
+    def test_prefix_omissions_tolerate_only_estimated_capture_noise(self):
+        capture,reference,events=self.fixture()
+        capture[capture==0]=2e-5
+        capture[92000,0]=6*2e-5
+        _,_,report=align_capture(capture,reference,events)
+        self.assertFalse(report['leading_audio_override'])
+        self.assertFalse(report['detection']['used_local_noise'])
+        self.assertEqual(report['detection']['effective_noise_floor'],2e-5)
+        capture[92000,0]=15e-5
+        with self.assertRaisesRegex(d.DiagnosticError,'SL: .*prefix archive'):
+            align_capture(capture,reference,events,ignore_leading_audio=True)
+
+    def test_local_noise_keeps_existing_seven_regions_and_higher_threshold(self):
+        for event_count in (7,6):
+            with self.subTest(event_count=event_count):
+                capture,_,events=self.fixture()
+                for event in events[event_count:]:
+                    capture[event['sample']+1300]=0
+                padded=np.zeros((len(capture)*3,2))
+                padded[:len(capture)]=capture
+                active=padded[:412000]
+                active[active==0]=2e-5
+                rows,diagnostics=d.detect(padded,48000,dict(DETECTION,activity_floor=.001))
+                self.assertEqual(len(rows),event_count)
+                self.assertEqual(diagnostics['activity_threshold'],.001)
+                self.assertEqual(diagnostics['effective_noise_floor'],0)
+                self.assertFalse(diagnostics['used_local_noise'])
+                self.assertTrue(all(row['noise_floor']==0 for row in rows))
+
     def test_leading_event_override_preserves_waveforms(self):
         capture,reference,events=self.fixture()
         expected,prefix,_=align_capture(capture,reference,events)

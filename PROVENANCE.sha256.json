@@ -10,7 +10,7 @@
       "git_commit": "50d190f3f702f9c6d950c06648a390114c8f223a",
       "sha256": "ba74203aa650019cd70958b602bd0c1b6c1cd605a0896a59dece1d3d19d3e133"
     },
-    "sha256": "35a946c8030c90e596efc25b804fc8103a0083eb48162319b3bbe21515a4fb93"
+    "sha256": "b14cae80897164305ee243bfddd759e651046e84c85d4b34d570b52a0717a16c"
   },
   "calibration_provenance": {
     "file": "presets/known_7_1_calibration.json",

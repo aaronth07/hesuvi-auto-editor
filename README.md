@@ -22,6 +22,8 @@ At zero pre-roll, **Download prefix** saves the 1,024 samples before each output
 
 Leave **Advanced settings** at their defaults for normal use: zero pre-roll and 24,000 response samples, or 500 ms. If you override them, their total must not exceed 48,000 samples. Increase pre-roll if earlier samples exceed the prefix archive, or increase response length if the peak or above-threshold tail would be cut off. Further guidance is under **About the calibration**.
 
+Raw capture checks use an estimated noise floor. If quiet padding makes nearby responses run together in detection, the editor retries with a noise estimate near the strongest response. Low-level noise outside the crop or prefix can be omitted. Samples within either output window are copied at the same common gain.
+
 The editor supports Simple and Glass layouts, light and dark themes, and an editable base background color. Appearance changes do not affect processing.
 
 ### Run locally
@@ -83,7 +85,7 @@ To convert a raw stereo capture against an edited 14-channel reference using the
 python align_hrir.py --capture --input recording.wav --output converted.wav
 ```
 
-This capture mode uses the original detector and extractor, a 24,000-sample response, and a 1,024-sample negative-time prefix at the main gain. The original config-based converter remains available for complete stereo reference captures and custom extraction settings.
+This capture mode uses a 24,000-sample response and a 1,024-sample negative-time prefix at the main gain. The config-based converter supports stereo reference captures and custom extraction settings.
 
 Use `--batch first.wav second.wav --output-dir output/batch` in place of `--input` and `--output` for multiple files of the same input type. The `--allow-missing-lfe` and `--ignore-leading-audio` flags apply with `--capture`.
 

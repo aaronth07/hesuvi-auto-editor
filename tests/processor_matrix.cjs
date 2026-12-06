@@ -163,7 +163,7 @@ test("the leading-audio override is limited to the first response", async () => 
   assert.deepEqual(overridden.prefix, original.prefix);
 
   early[2 * 94900] = .00001;
-  await assert.rejects(run(makeWave(early), {ignore_leading_audio: true}), /SL: nonzero audio/);
+  await assert.rejects(run(makeWave(early), {ignore_leading_audio: true}), /SL: audio above the noise limit/);
 
   const interleaved = baseSamples.slice();
   interleaved[2 * 72000] = .5;
@@ -175,6 +175,33 @@ test("rejects wrong sample rate and channel count", async () => {
   const mono = new Float32Array(baseSamples.length / 2);
   for (let i = 0; i < mono.length; i++) mono[i] = baseSamples[i * 2];
   await assert.rejects(run(makeWave(mono, { channels: 1 })), /2 channels/);
+});
+
+test("long quiet padding does not hide impulses recorded against background noise", async () => {
+  const padded = new Float32Array(baseSamples.length * 3);
+  padded.set(baseSamples);
+  for (let i = 0; i < 2 * 412000; i++) {
+    if (padded[i] === 0) padded[i] = 0.00002;
+  }
+  padded[padded.length - 12] = 0.0004;
+  const result = await run(makeWave(padded));
+  assert.equal(result.report.detection.lfe_status, "detected");
+  assert.equal(result.report.detection.used_local_noise, true);
+  assert.equal(result.report.alignment.selected_shift_samples, 6);
+  assert.equal(result.report.leading_audio_override, false);
+  assert.equal(result.report.extraction.output_channels, 14);
+});
+
+test("prefix checks tolerate only audio at the estimated noise level", async () => {
+  const noisy = baseSamples.slice();
+  for (let i = 0; i < noisy.length; i++) {
+    if (noisy[i] === 0) noisy[i] = 0.00002;
+  }
+  const result = await run(makeWave(noisy));
+  assert.equal(result.report.leading_audio_override, false);
+  assert.equal(result.report.alignment.selected_shift_samples, 6);
+  noisy[2 * 92000] = 0.00015;
+  await assert.rejects(run(makeWave(noisy), {ignore_leading_audio:true}), /SL: .*before the 1024-sample prefix/);
 });
 
 test("rejects NaN, clipping, and silence", async () => {

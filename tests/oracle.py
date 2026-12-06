@@ -64,8 +64,10 @@ def process(samples: np.ndarray, sample_rate: int, *, pre_samples: int = 0,
         prefix_start = max(row["search_start"], 0)
         prefix_frames = 1024 if pre_samples == 0 else 0
         reference.require(start >= prefix_frames, "Prefix outside recording")
-        reference.require(not np.any(samples[prefix_start:max(prefix_start, start-prefix_frames)]),
-                          f"{EVENTS[i]['label']}: nonzero response precedes extraction window")
+        omitted_prefix = samples[prefix_start:max(prefix_start, start-prefix_frames)]
+        omitted_peak = float(np.max(np.abs(omitted_prefix))) if len(omitted_prefix) else 0.
+        reference.require(omitted_peak <= 6 * row["noise_floor"],
+                          f"{EVENTS[i]['label']}: response above the noise threshold precedes extraction window")
         reference.require(start <= row["peak"] < end, "Extraction omits detected peak")
         tail_limit = max(CFG["activity_floor"], row["noise_floor"] * CFG["noise_multiplier"], row["peak_abs"] * 10 ** (CFG["activity_db"] / 20))
         reference.require(not np.any(abs(samples[max(end, row["search_start"]):row["search_end"]]) > tail_limit), "Response tail exceeds extraction window")

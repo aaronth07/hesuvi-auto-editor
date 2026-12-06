@@ -12,9 +12,21 @@ if str(TEST_DIR) not in sys.path:
     sys.path.insert(0, str(TEST_DIR))
 from oracle import SR, process, process_wav
 from parity_fixture import fixture
+from dirac_to_hesuvi import DiagnosticError
 
 
 class OracleInputNormalizationTests(unittest.TestCase):
+    def test_prefix_noise_threshold_preserves_significant_audio_guard(self):
+        samples, _, _ = fixture(6)
+        samples=samples.astype(np.float64)
+        samples[samples==0]=2e-5
+        samples[92000,0]=6*2e-5
+        _,report=process(samples,SR)
+        self.assertEqual(report['shift_samples'],6)
+        samples[92000,0]=15e-5
+        with self.assertRaisesRegex(DiagnosticError,'noise threshold'):
+            process(samples,SR)
+
     def test_integer_samples_are_normalized_like_reference_reader(self):
         samples, _, _ = fixture(6)
         pcm = np.rint(samples * 32768).astype(np.int16)
