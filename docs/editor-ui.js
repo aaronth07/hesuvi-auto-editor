@@ -118,6 +118,38 @@
   }
   function item(parent,tag,text){const el=document.createElement(tag);el.textContent=text;parent.append(el);return el;}
   function db(value){return value===0?'−∞':(20*Math.log10(value)).toFixed(2);}
+  function drawComparison(){
+    const chart=$('comparison');
+    chart.replaceChildren();
+    if(!report)return;
+    const key=$('comparison-measure').value;
+    const timing=key==='peak_time_ms',unit=timing?'ms':'dBFS';
+    const rows=report.output_channel_statistics;
+    const values=rows.map(row=>row[key]).filter(Number.isFinite);
+    const step=timing?1:10;
+    const low=Math.floor(Math.min(timing?0:-10,...values)/step)*step;
+    const high=Math.max(low+step,Math.ceil(Math.max(0,...values)/step)*step);
+    const origin=timing?0:low;
+    const position=value=>100*(value-low)/(high-low);
+    $('comparison-scale').textContent=`Scale ${low} to ${high} ${unit}. ${timing?'Time is relative to the output origin.':'Both ears share the same level scale.'}`;
+    for(const [direction,label] of Object.entries(labels)){
+      const group=item(chart,'div','');group.className='comparison-group';
+      item(group,'strong',label);
+      for(const row of rows.filter(row=>row.direction===direction)){
+        const value=row[key],valid=Number.isFinite(value);
+        const lane=item(group,'div','');lane.className='comparison-lane';
+        item(lane,'span',row.ear==='left'?'L':'R');
+        const track=item(lane,'span','');track.className='comparison-track';track.setAttribute('aria-hidden','true');
+        if(valid){
+          const bar=item(track,'span','');bar.className=`comparison-bar ${row.ear}`;
+          bar.style.left=`${position(Math.min(origin,value))}%`;
+          bar.style.width=`${Math.abs(position(value)-position(origin))}%`;
+        }
+        item(lane,'span',valid?`${value.toFixed(timing?3:1)} ${unit}`:timing?'Unavailable':'Silent');
+      }
+    }
+  }
+  $('comparison-measure').onchange=drawComparison;
   function showResult(wav,result,name,links){
     report=result;const ex=report.extraction;
     // The serializer emits interleaved IEEE float32 at the standard 44-byte offset.
@@ -134,6 +166,7 @@
     if(report.detection?.lfe_status)item($('diagnostics'),'p',report.detection.lfe_status==='missing'?'LFE was missing. All seven directional events matched the schedule.':'LFE was detected.');if(report.detection?.ignored_leading_events)item($('diagnostics'),'p',`Ignored ${report.detection.ignored_leading_events} leading events.`);if(report.leading_audio_override)item($('diagnostics'),'p','The leading audio override was applied.');
     item($('diagnostics'),'pre',JSON.stringify({detection:report.detection,leading_audio_override:report.leading_audio_override,ignored_leading_audio:report.ignored_leading_audio,alignment:report.alignment,extraction:report.extraction,leading_samples:report.leading_samples,base_stimulus:report.base_stimulus},null,2));
     $('plots').replaceChildren();for(const direction of Object.keys(routing)){const figure=document.createElement('figure');item(figure,'figcaption',`${labels[direction]} (${direction})`);const canvas=document.createElement('canvas');canvas.dataset.direction=direction;canvas.setAttribute('role','img');canvas.setAttribute('aria-label',`${labels[direction]} left and right impulse responses; detailed values in output channel statistics.`);figure.append(canvas);$('plots').append(figure);}
+    drawComparison();
     output.hidden=false;if(files.length===1)$('status').textContent=omitted.length?'Complete. See Processing details for energy beyond the extraction end.':'Complete.';drawPlots();
   }
   function drawPlots(){if(!audio||!$('analysis').open)return;const pre=report.extraction.pre_samples;const selected=$('time-range').value;const end=selected==='all'?audio[0].length:Math.min(audio[0].length,pre+Number(selected)*48);

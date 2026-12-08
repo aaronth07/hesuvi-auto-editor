@@ -2,7 +2,7 @@
 <html lang="en"><head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="dark light">
 <meta name="description" content="Convert a stereo 7.1 Dirac capture to an aligned 14-channel HeSuVi WAV locally in your browser.">
-<title>HeSuVi Auto Editor</title><link rel="icon" href="data:,"><link rel="stylesheet" href="editor.css?v=9595284824d2"><script src="materials.js?v=103a7519a24d" defer></script><script src="appearance.js?v=6eb17197b142" defer></script><script src="editor-ui.js?v=41874e3d7ebc" defer></script>
+<title>HeSuVi Auto Editor</title><link rel="icon" href="data:,"><link rel="stylesheet" href="editor.css?v=bd7b77d5e587"><script src="materials.js?v=103a7519a24d" defer></script><script src="appearance.js?v=6eb17197b142" defer></script><script src="editor-ui.js?v=657937fea7ea" defer></script>
 </head><body><div id="ambient" aria-hidden="true"><div class="ambient-lights"><div class="ambient-key"></div><div class="ambient-fill"></div><div class="ambient-rim"></div></div></div><main>
 <header><div><h1>HeSuVi Auto Editor</h1><p>Capture conversion and HRIR alignment</p></div><div class="header-tools"><label class="layout-label">Layout<select id="layout"><option value="simple">Simple</option><option value="glass" selected>Glass</option></select></label><button id="appearance" type="button" aria-haspopup="dialog">Appearance</button></div></header>
 <p id="intro" class="intro">Choose an unedited 48 kHz stereo recording of the supplied 7.1 Dirac stimulus. Select <strong>Process recording</strong>, then download the 14-channel HeSuVi WAV.</p>
@@ -18,6 +18,11 @@
 <section id="batch-results" hidden aria-labelledby="batch-heading"><h2 id="batch-heading">Files</h2><div id="batch-list"></div></section>
 <section id="output" aria-labelledby="output-heading" hidden><h2 id="output-heading">Output</h2><ul id="output-stats" class="stats"></ul>
 <div class="actions downloads"><a id="download-wav" class="button primary">Download WAV</a><a id="download-prefix" class="button" hidden>Download prefix</a><a id="download-report" class="button">Download report</a></div>
+<section aria-labelledby="comparison-heading">
+<h3 id="comparison-heading">Compare directions</h3>
+<div class="plot-controls"><label>Measure <select id="comparison-measure"><option value="peak_dbfs">Peak level (dBFS)</option><option value="rms_dbfs">RMS level (dBFS)</option><option value="peak_time_ms">Peak time (ms)</option></select></label><span class="legend"><span class="left-ear">Left ear</span><span class="right-ear">Right ear</span></span></div>
+<p id="comparison-scale" class="help"></p><div id="comparison"></div>
+</section>
 <details id="analysis"><summary>Impulse responses and statistics</summary><div class="plot-controls"><label>Time range <select id="time-range"><option value="10">First 10 ms</option><option value="50">First 50 ms</option><option value="all">Full response</option></select></label><span class="legend"><span class="left-ear">Left ear —</span><span class="right-ear">Right ear ···</span></span></div><p class="help">All plots use the same amplitude scale. Statistics use the complete output. Peak timing is the largest absolute sample in each ear.</p><div id="plots"></div>
 <div class="table-scroll"><table><caption>Output channel statistics</caption><thead><tr><th scope="col">Direction</th><th scope="col">Ear</th><th scope="col">Channel</th><th scope="col">Peak (dBFS)</th><th scope="col">RMS (dBFS)</th><th scope="col">Peak time (ms)</th></tr></thead><tbody id="channel-stats"></tbody></table></div></details>
 <details id="processing-details"><summary>Processing details</summary><div id="diagnostics"></div></details></section>
