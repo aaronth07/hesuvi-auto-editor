@@ -86,3 +86,5 @@ h1,h2,h3{text-wrap:balance}.intro,.help-content p{text-wrap:pretty}
 .comparison-track{position:relative;height:7px;background:var(--border);border-radius:4px}
 .comparison-bar{position:absolute;height:100%;min-width:2px;border-radius:4px;background:var(--left-trace)}
 .comparison-bar.right{background:var(--right-trace)}
+
+.response-tabs [aria-selected="true"]{box-shadow:inset 0 -2px var(--left-trace)}

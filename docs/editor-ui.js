@@ -8,7 +8,7 @@
   const available=location.protocol!=='file:'&&!!window.Worker&&!!window.crypto?.subtle;
   if(!available){$('environment-error').hidden=false;$('environment-error').textContent=location.protocol==='file:'?'Open this app with Launch.cmd, or use its HTTPS website. Direct file opening cannot start the processing worker.':'This browser needs Web Workers and a secure context. Use a current browser over HTTPS or localhost.';}
   function busy(value){running=value;$('process').disabled=value||!files.length||!available||assetLoading||!referenceFile||!stimulusBuffer;$('process').textContent=$('input-type').value==='edited'?(files.length>1?'Align HRIRs':'Align HRIR'):(files.length>1?'Process recordings':'Process recording');$('cancel').hidden=!value;for(const id of ['input-type','choose','reload-references','override','pre','tail','allow-missing-lfe','ignore-leading-audio','allow-truncation'])$(id).disabled=value; if(!value)updateOverride();form.setAttribute('aria-busy',String(value));}
-  function clearResult(){inspection++;urls.forEach(URL.revokeObjectURL);urls=[];results=[];$('batch-results').hidden=true;$('batch-list').replaceChildren();audio=null;report=null;output.hidden=true;$('output-heading').textContent='Output';for(const id of ['download-wav','download-prefix','download-report'])$(id).removeAttribute('href');$('plots').replaceChildren();$('channel-stats').replaceChildren();$('download-prefix').hidden=true;}
+  function clearResult(){inspection++;urls.forEach(URL.revokeObjectURL);urls=[];results=[];$('batch-results').hidden=true;$('batch-list').replaceChildren();audio=null;report=null;spectrumCache=null;output.hidden=true;$('output-heading').textContent='Output';for(const id of ['download-wav','download-prefix','download-report'])$(id).removeAttribute('href');$('plots').replaceChildren();$('channel-stats').replaceChildren();$('download-prefix').hidden=true;}
   function stop(){run++;worker?.terminate();worker=null;if(pendingResolve){pendingResolve({type:'canceled'});pendingResolve=null;}busy(false);}
   function invalidate(){stop();clearResult();$('status').textContent='';$('error').hidden=true;$('warning').hidden=true;$('continue-truncation').hidden=true;}
   function error(message){$('error').textContent=message;$('error').hidden=false;$('status').textContent='';}
@@ -151,7 +151,7 @@
   }
   $('comparison-measure').onchange=drawComparison;
   function showResult(wav,result,name,links){
-    report=result;const ex=report.extraction;
+    spectrumCache=null;report=result;const ex=report.extraction;
     // The serializer emits interleaved IEEE float32 at the standard 44-byte offset.
     const view=new DataView(wav);audio=Array.from({length:14},()=>new Float32Array(ex.output_frames));
     for(let n=0;n<ex.output_frames;n++)for(let ch=0;ch<14;ch++)audio[ch][n]=view.getFloat32(44+(n*14+ch)*4,true);
@@ -169,9 +169,92 @@
     drawComparison();
     output.hidden=false;if(files.length===1)$('status').textContent=omitted.length?'Complete. See Processing details for energy beyond the extraction end.':'Complete.';drawPlots();
   }
+  let frequencyView=false,spectrumCache=null;
+  const responseTabs=[$('impulse-tab'),$('frequency-tab')];
+  function selectResponseTab(index){
+    frequencyView=index===1;
+    responseTabs.forEach((tab,i)=>{
+      tab.setAttribute('aria-selected',String(i===index));
+      tab.tabIndex=i===index?0:-1;
+    });
+    $('response-panel').setAttribute('aria-labelledby',responseTabs[index].id);
+    $('time-control').hidden=frequencyView;
+    $('response-help').textContent=frequencyView
+      ?'Magnitude of the full exported response. All directions share one decibel scale.'
+      :'All plots use the same amplitude scale. Statistics use the complete output. Peak timing is the largest absolute sample in each ear.';
+    drawPlots();
+  }
+  responseTabs.forEach((tab,index)=>{
+    tab.onclick=()=>selectResponseTab(index);
+    tab.onkeydown=event=>{
+      const next={ArrowLeft:1-index,ArrowRight:1-index,Home:0,End:1}[event.key];
+      if(next===undefined)return;
+      event.preventDefault();selectResponseTab(next);responseTabs[next].focus();
+    };
+  });
+  function magnitudeSpectrum(samples){
+    const n=2**Math.ceil(Math.log2(Math.max(4096,samples.length)));
+    const real=new Float64Array(n),imag=new Float64Array(n);
+    real.set(samples);
+    for(let i=1,j=0;i<n;i++){
+      let bit=n>>1;
+      while(j&bit){j^=bit;bit>>=1;}
+      j^=bit;
+      if(i<j)[real[i],real[j]]=[real[j],real[i]];
+    }
+    for(let size=2;size<=n;size*=2){
+      const half=size/2;
+      for(let k=0;k<half;k++){
+        const phase=-2*Math.PI*k/size,cos=Math.cos(phase),sin=Math.sin(phase);
+        for(let i=k;i<n;i+=size){
+          const j=i+half,r=real[j]*cos-imag[j]*sin,q=real[j]*sin+imag[j]*cos;
+          real[j]=real[i]-r;imag[j]=imag[i]-q;real[i]+=r;imag[i]+=q;
+        }
+      }
+    }
+    return Float64Array.from(real.subarray(0,n/2+1),(value,i)=>Math.hypot(value,imag[i]));
+  }
+  function drawFrequency(ctx,palette,canvas,l,t,r,b){
+    if(!spectrumCache){
+      const spectra=audio.map(magnitudeSpectrum);
+      let peak=1;
+      for(const spectrum of spectra)for(const value of spectrum)peak=Math.max(peak,value);
+      spectrumCache={spectra,top:20*Math.ceil(Math.log10(peak))};
+    }
+    const {spectra,top}=spectrumCache;
+    const x=hz=>l+(r-l)*Math.log(hz/20)/Math.log(1000);
+    const y=db=>t+(b-t)*(top-db)/100;
+    function grid(x1,y1,x2,y2){
+      ctx.beginPath();ctx.moveTo(x1,y1);ctx.lineTo(x2,y2);ctx.stroke();
+    }
+    for(let level=top;level>=top-100;level-=20){
+      grid(l,y(level),r,y(level));ctx.fillText(String(level),4,y(level)+4);
+    }
+    for(const hz of [20,100,1000,10000,20000]){
+      grid(x(hz),t,x(hz),b);
+      const label=hz<1000?String(hz):String(hz/1000)+'k';
+      ctx.fillText(label,Math.min(x(hz),r-ctx.measureText(label).width),b+16);
+    }
+    ctx.fillText('Hz',l,b+30);ctx.fillText('dB',4,b+16);
+    routing[canvas.dataset.direction].forEach((ch,ear)=>{
+      const data=spectra[ch];
+      ctx.beginPath();ctx.setLineDash(ear?[3,2]:[]);ctx.strokeStyle=ear?palette.right:palette.left;
+      for(let pixel=0;pixel<=Math.ceil(r-l);pixel++){
+        const fraction=Math.min(1,pixel/(r-l));
+        const bin=20*1000**fraction*(data.length-1)/24000;
+        const at=Math.floor(bin);
+        const mag=data[at]+(data[at+1]-data[at])*(bin-at);
+        const coordinate=y(Math.max(top-100,20*Math.log10(mag)));
+        if(pixel===0)ctx.moveTo(l,coordinate);else ctx.lineTo(l+(r-l)*fraction,coordinate);
+      }
+      ctx.stroke();
+    });
+  }
   function drawPlots(){if(!audio||!$('analysis').open)return;const pre=report.extraction.pre_samples;const selected=$('time-range').value;const end=selected==='all'?audio[0].length:Math.min(audio[0].length,pre+Number(selected)*48);
     for(const canvas of $('plots').querySelectorAll('canvas')){
       const palette=window.HesuviPalette;const w=canvas.clientWidth,h=canvas.clientHeight,dpr=window.devicePixelRatio||1;canvas.width=Math.round(w*dpr);canvas.height=Math.round(h*dpr);const ctx=canvas.getContext('2d');ctx.scale(dpr,dpr);const l=46,r=w-12,t=12,b=h-32,pw=r-l,ph=b-t;ctx.font='12px "Roboto Flex",sans-serif';ctx.fillStyle=palette.muted;ctx.strokeStyle=palette.grid;ctx.lineWidth=1;
+      canvas.setAttribute('aria-label',`${labels[canvas.dataset.direction]} left and right ${frequencyView?'frequency':'impulse'} responses.`);
+      if(frequencyView){drawFrequency(ctx,palette,canvas,l,t,r,b);continue;}
       const y=v=>t+(1-v/.8)*ph/2;
       for(const a of [-.8,0,.8]){ctx.beginPath();ctx.moveTo(l,y(a));ctx.lineTo(r,y(a));ctx.stroke();ctx.fillText(a.toFixed(1),4,y(a)+4);}
       ctx.fillText(`${(-pre/48).toFixed(1)} ms`,l,b+22);const last=`${((end-1-pre)/48).toFixed(1)} ms`;ctx.fillText(last,r-ctx.measureText(last).width,b+22);
