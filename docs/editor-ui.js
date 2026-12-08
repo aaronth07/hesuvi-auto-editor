@@ -67,7 +67,7 @@
     return new Promise(resolve=>{
       pendingResolve=resolve;const finish=result=>{pendingResolve=null;resolve(result);};
       try{
-        worker=new Worker(new URL('processor-worker.js?v=fbb21e36b91a',location.href),{type:'module'});
+        worker=new Worker(new URL('processor-worker.js?v=f4e7dd7a401d',location.href),{type:'module'});
         worker.onerror=()=>{worker?.terminate();worker=null;finish({type:'error',message:'The processing worker stopped unexpectedly. Reload the app and try again.'});};
         worker.onmessage=event=>{if(id!==run)return;const data=event.data;if(data.type==='progress')return;worker?.terminate();worker=null;finish(data);};
         const stimulus=stimulusBuffer.slice(0),ref=reference.slice(0);

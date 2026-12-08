@@ -12,7 +12,7 @@ The reference must have established stimulus-relative timing. It stays at shift 
 
 The historical `apple_peak` and `apple_onset` modes retain their original matching checks. `capture_shift_samples` is an explicit override; it bypasses the peak ambiguity guard and the legacy timing/correlation gates, so review the response before using it.
 
-`pre_samples` and `tail_samples` define the crop around each scheduled event. Their total must not exceed event spacing. With zero pre-roll and `archive_negative_prefix: true`, `archive_prefix_samples` earlier samples are saved in a separate WAV using the main output's gain. The default archive is 1,024 samples. Prefix audio above six times the estimated noise floor requires a larger window or the first-response override when applicable.
+`pre_samples` and `tail_samples` define the crop around each scheduled event. Their total must not exceed event spacing. With zero pre-roll and `archive_negative_prefix: true`, `archive_prefix_samples` earlier samples are saved in a separate WAV using the main output's gain. The default archive is 1,024 samples. For omitted intervals of at least 1,024 samples, the prefix check can use a local noise estimate up to twice the capture noise floor. Prefix audio above six times the resulting noise estimate requires a larger window or the first-response override when applicable.
 
 When using nonzero `pre_samples`, set `archive_negative_prefix: false` and choose enough pre-roll to retain the response. The script creates separate prefix files at zero pre-roll.
 

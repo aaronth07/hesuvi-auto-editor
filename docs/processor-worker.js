@@ -1,4 +1,4 @@
-import { processWave, processEditedWave, validateStimulus } from './processor.js?v=d809fdf79b54';
+import { processWave, processEditedWave, validateStimulus } from './processor.js?v=9144de27b74f';
 
 self.onmessage = async ({data}) => {
   try {

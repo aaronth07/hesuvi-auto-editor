@@ -200,7 +200,11 @@ test("prefix checks tolerate only audio at the estimated noise level", async () 
   const result = await run(makeWave(noisy));
   assert.equal(result.report.leading_audio_override, false);
   assert.equal(result.report.alignment.selected_shift_samples, 6);
+  noisy.fill(0.00003, 2 * 76000, 2 * 94000);
   noisy[2 * 92000] = 0.00015;
+  const locallyNoisy = await run(makeWave(noisy));
+  assert.equal(locallyNoisy.report.leading_audio_override, false);
+  noisy[2 * 92000] = 0.00025;
   await assert.rejects(run(makeWave(noisy), {ignore_leading_audio:true}), /SL: .*before the 1024-sample prefix/);
 });
 

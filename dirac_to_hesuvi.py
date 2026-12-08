@@ -145,7 +145,12 @@ def check_prefix(samples,row,end,allow_omission,report,message,first_direction=F
     start=row['search_start'];end=max(start,end)
     omitted=samples[start:end]
     peak=float(np.max(abs(omitted))) if len(omitted) else 0.
-    noise_limit=6*row['noise_floor']
+    noise_floor=row['noise_floor']
+    if len(omitted)>=1024:
+        # Allow for a local noise increase, with a cap to protect sustained response audio.
+        local_noise=float(np.median(np.max(abs(omitted),axis=1)))
+        noise_floor=max(noise_floor,min(local_noise,2*noise_floor))
+    noise_limit=6*noise_floor
     if peak>noise_limit:
         if first_direction and not allow_omission:
             message+='; review leading audio and use --ignore-leading-audio to discard it before the first directional extraction or prefix'

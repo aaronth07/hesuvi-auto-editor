@@ -286,7 +286,8 @@ export async function processWave(arrayBuffer,options={},progress=()=>{},referen
     requireValue(!prefixSamples||start>=prefixSamples,`${e.label}: prefix archive exceeds capture bounds.`);
     requireValue(e.onset<end,`${e.label}: extraction ends before the onset; increase Response length in Advanced settings.`);
     const retainedStart=start-prefixSamples;
-    const prefixNoiseLimit=e.noise_floor*6;
+    const localNoise=retainedStart-e.search_start>=1024?median(a.subarray(e.search_start,retainedStart)):0;
+    const prefixNoiseLimit=6*Math.max(e.noise_floor,Math.min(localNoise,2*e.noise_floor));
     let omittedPeak=0;
     for(let i=e.search_start;i<retainedStart;i++)omittedPeak=Math.max(omittedPeak,a[i]);
     if(omittedPeak>prefixNoiseLimit){
